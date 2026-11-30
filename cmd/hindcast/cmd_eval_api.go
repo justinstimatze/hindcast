@@ -12,6 +12,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -643,10 +644,14 @@ func noForcedTool(model string) bool {
 	return false
 }
 
+// fiveGenModel matches Claude 5.x ids (claude-haiku-5-5, claude-opus-5,
+// claude-fable-5-2) and not 4.x ids that end in -5, such as claude-haiku-4-5.
+var fiveGenModel = regexp.MustCompile(`^claude-[a-z]+-5(-|$)`)
+
 // fiveGen reports Claude 5.x models, whose tokenizer counts the same text
 // as about 30% more tokens.
 func fiveGen(model string) bool {
-	return strings.HasPrefix(model, "claude-") && strings.Contains(model, "-5")
+	return fiveGenModel.MatchString(model)
 }
 
 // evalRequestBody builds one eval-api request. The system prompt and tool
