@@ -343,7 +343,7 @@ func hindcastPrior(prompt, retrievalText, project, sessionID string) string {
 	records, _ := store.ReadRecentRecords(logPath, 500)
 
 	// Infer current model from the most recent record with a model set.
-	currentModel := "claude-sonnet-4-6"
+	currentModel := "claude-opus-5-5"
 	for _, r := range records {
 		if r.Model != "" {
 			currentModel = r.Model

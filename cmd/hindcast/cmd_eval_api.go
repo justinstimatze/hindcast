@@ -47,7 +47,7 @@ type evalCfg struct {
 func cmdEvalAPI(args []string) {
 	fl := flag.NewFlagSet("eval-api", flag.ExitOnError)
 	n := fl.Int("n", 50, "number of historical turns to evaluate")
-	model := fl.String("model", "claude-sonnet-4-6", "Claude model to query")
+	model := fl.String("model", "claude-opus-5-5", "Claude model to query")
 	seed := fl.Int64("seed", 42, "random seed for sample selection")
 	maxChars := fl.Int("max-prompt-chars", 4000, "skip turns whose prompt exceeds this length")
 	inject := fl.String("inject", "v06", "injection mode: v06 (gated band; default) | legacy (v0.1 full bucket table)")
@@ -415,27 +415,7 @@ Call hindcast_estimate once at the start of your response with your committed wa
 		system = "You are an experienced software engineer estimating how long a coding task will take. Call the hindcast_estimate tool with your best guess. wall_seconds = user-experienced duration including approvals and AFK; active_seconds = Claude's compute-only time."
 	}
 
-	reqBody := map[string]any{
-		"model":      cfg.Model,
-		"max_tokens": 1024,
-		"system":     system,
-		"messages":   []any{map[string]any{"role": "user", "content": prompt}},
-		"tools": []any{
-			map[string]any{
-				"name":        "hindcast_estimate",
-				"description": "Record your estimate of how long this task will take.",
-				"input_schema": map[string]any{
-					"type": "object",
-					"properties": map[string]any{
-						"wall_seconds":   map[string]any{"type": "number"},
-						"active_seconds": map[string]any{"type": "number"},
-					},
-					"required": []any{"wall_seconds", "active_seconds"},
-				},
-			},
-		},
-		"tool_choice": map[string]any{"type": "tool", "name": "hindcast_estimate"},
-	}
+	reqBody := evalRequestBody(cfg.Model, system, prompt)
 	body, _ := json.Marshal(reqBody)
 
 	// Retry on transient failures: 429 (rate limit), 529 (overloaded),
@@ -473,7 +453,8 @@ Call hindcast_estimate once at the start of your response with your committed wa
 		}
 
 		var r struct {
-			Content []struct {
+			StopReason string `json:"stop_reason"`
+			Content    []struct {
 				Type  string          `json:"type"`
 				Name  string          `json:"name"`
 				Input json.RawMessage `json:"input"`
@@ -481,6 +462,9 @@ Call hindcast_estimate once at the start of your response with your committed wa
 		}
 		if err := json.Unmarshal(respBody, &r); err != nil {
 			return apiEstimate{Reason: "decode: " + err.Error()}
+		}
+		if r.StopReason == "refusal" {
+			return apiEstimate{Reason: "refusal"}
 		}
 		for _, c := range r.Content {
 			if c.Type == "tool_use" && c.Name == "hindcast_estimate" {
@@ -503,7 +487,7 @@ Call hindcast_estimate once at the start of your response with your committed wa
 				}
 			}
 		}
-		return apiEstimate{Reason: "no tool_use in response"}
+		return apiEstimate{Reason: "no tool_use in response (stop_reason " + r.StopReason + ")"}
 	}
 	return apiEstimate{Reason: "retries exhausted: " + lastReason}
 }
@@ -645,4 +629,61 @@ func truncate(s string, max int) string {
 		return s[:max] + "…"
 	}
 	return s
+}
+
+// noForcedTool reports models that return a 400 for a forced tool_choice:
+// Sonnet, Opus and Fable from the 5.5 generation on. They get tool_choice
+// auto, low effort and a system line asking for the call instead.
+func noForcedTool(model string) bool {
+	for _, p := range []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5"} {
+		if strings.HasPrefix(model, p) {
+			return true
+		}
+	}
+	return false
+}
+
+// fiveGen reports Claude 5.x models, whose tokenizer counts the same text
+// as about 30% more tokens.
+func fiveGen(model string) bool {
+	return strings.HasPrefix(model, "claude-") && strings.Contains(model, "-5")
+}
+
+// evalRequestBody builds one eval-api request. The system prompt and tool
+// together sit under the minimum cacheable prefix, so no cache_control.
+func evalRequestBody(model, system, prompt string) map[string]any {
+	maxTokens := 1024
+	if fiveGen(model) {
+		maxTokens = maxTokens * 13 / 10
+	}
+	body := map[string]any{
+		"model":    model,
+		"system":   system,
+		"messages": []any{map[string]any{"role": "user", "content": prompt}},
+		"tools": []any{
+			map[string]any{
+				"name":        "hindcast_estimate",
+				"description": "Record your estimate of how long this task will take.",
+				"strict":      true,
+				"input_schema": map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"wall_seconds":   map[string]any{"type": "number"},
+						"active_seconds": map[string]any{"type": "number"},
+					},
+					"required":             []any{"wall_seconds", "active_seconds"},
+					"additionalProperties": false,
+				},
+			},
+		},
+	}
+	if noForcedTool(model) {
+		maxTokens += 4096 // adaptive thinking runs before the tool call
+		body["tool_choice"] = map[string]any{"type": "auto"}
+		body["output_config"] = map[string]any{"effort": "low"}
+	} else {
+		body["tool_choice"] = map[string]any{"type": "tool", "name": "hindcast_estimate"}
+	}
+	body["max_tokens"] = maxTokens
+	return body
 }
