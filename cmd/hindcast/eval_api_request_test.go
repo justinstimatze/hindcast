@@ -38,3 +38,14 @@ func TestEvalRequestBodyOlderModelUnchanged(t *testing.T) {
 		t.Fatalf("older model request changed: %v", b)
 	}
 }
+
+func TestFiveGenSkipsHaiku45(t *testing.T) {
+	for model, want := range map[string]bool{
+		"claude-haiku-4-5": false, "claude-haiku-4-5-20251001": false, "claude-sonnet-4-6": false,
+		"claude-haiku-5-5": true, "claude-opus-5": true, "claude-fable-5-2": true,
+	} {
+		if got := fiveGen(model); got != want {
+			t.Errorf("fiveGen(%q) = %v, want %v", model, got, want)
+		}
+	}
+}
