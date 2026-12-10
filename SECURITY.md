@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Email: **jstimatze@gmail.com** with `hindcast-security` in the subject. Please do not file public GitHub issues for suspected vulnerabilities.
+Email: **justin@justinstimatze.com** with `hindcast-security` in the subject. Please do not file public GitHub issues for suspected vulnerabilities.
 
 Expect a response within a week. Fixes for high-severity issues will be published as patch releases; disclosure follows the fix.
 
