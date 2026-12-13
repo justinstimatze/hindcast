@@ -9,11 +9,37 @@
 
 Phileas Fogg, the gentleman who circumnavigates the world on an eighty-day budget without raising his voice, doesn't dispute that things go wrong. He keeps a log, and his log tells him how long things actually take. The unforeseen exists for everyone else.
 
-Claude Code's wall-clock estimates come from training data — human engineers writing "refactor module = 2 days" — which was honest about how long the work used to take, and quietly miscalibrated for an agent that finishes the same work in minutes. The model has no way to know without being told.
+hindcast keeps a log of how long your Claude Code turns really take, and estimates new work from it. A model can't know those times from its training data.
 
-hindcast is the log to tell it. Every turn's actual wall-clock and active-compute duration gets recorded. Before each turn runs, a local k-nearest-neighbors predictor matches the current prompt against your past turns and hands Claude a one-line calibrated prior — gated so a thin retrieval can't anchor a confident wrong number.
+After every turn it records the wall-clock time and the time Claude was active. Ask it about a task and it answers from your own past turns on that project:
 
-## How the injection avoids anchoring
+```
+$ hindcast predict "Refactor the fetcher to use the new Client type"
+hindcast: ~4m wall / 2m active [1m–9m] · ~12K tokens [4K–12K] · project n=71 · refactor
+```
+
+`hindcast verify` tests the estimates against your own history, offline.
+
+## Install
+
+```sh
+go install github.com/justinstimatze/hindcast/cmd/hindcast@latest
+hindcast install
+```
+
+`install` adds the recording hooks to `~/.claude/settings.json` (with a timestamped backup), creates a per-install salt, and fills the log from your `~/.claude/projects/*/` history. Restart Claude Code to start recording.
+
+To let Claude ask for an estimate itself, register the MCP server:
+
+```sh
+claude mcp add --scope user hindcast -- hindcast mcp
+```
+
+To remove hindcast: `hindcast uninstall`, and `claude mcp remove --scope user hindcast` if you registered the server.
+
+## Per-prompt injection (optional)
+
+`hindcast install --inject` adds a hook that puts an estimate in front of Claude on every prompt. It is off by default because most prompts don't need one: in a two-day sample from the maintainer's machine, 1,861 estimates were injected and none was cited.
 
 A naive context-injection ([Lou et al. 2024](https://arxiv.org/abs/2412.06593)) gets Claude to obey injected numbers 20–60% of the time regardless of whether the number is well-chosen. When retrieval is right, that's calibration. When retrieval is wrong, it's confident error. hindcast's injection is gated to suppress the wrong-retrieval cases:
 
@@ -24,39 +50,9 @@ A naive context-injection ([Lou et al. 2024](https://arxiv.org/abs/2412.06593)) 
 
 Disable injection any time with `HINDCAST_INJECT=0`. Re-enable the v0.1 full-bucket-table injection (no gates) with `HINDCAST_LEGACY_INJECT=1`.
 
-## Install
+## Measured effect (Sonnet 4.6)
 
-```sh
-go install github.com/justinstimatze/hindcast/cmd/hindcast@latest
-hindcast install
-```
-
-Two commands. Pure Go, no CGO, no network, ~5 MB binary. `install` merges three hooks + one MCP server into `~/.claude/settings.json` (timestamped backup), initializes a per-install salt, and backfills priors from your `~/.claude/projects/*/` history. Restart Claude Code and the next turn's prompt gets a calibrated prior in Claude's context.
-
-To remove: `hindcast uninstall`.
-
-## Demo
-
-```
-> Refactor the fetcher to use the new Client type.
-
-  [hindcast prior, injected into Claude's context]
-    wall ~3m (P25–P75: 1m–6m) · active ~45s
-    source: knn sim=0.42 · n=5 · task=refactor
-
-Claude: ~3m wall (P25–P75: 1m–6m, knn n=5).
-        I'll trace the fetcher's callers, update signatures, and run the test suite.
-
-  [running…]
-
-— actual: 4 minutes 12 seconds —
-```
-
-Without the prior, Claude's first-shot estimate tends to inflate — typical case is half-hour-to-hour ranges for work that finishes in single-digit minutes. With the prior, Claude cites the predicted number and lands inside the band.
-
-The mechanism (anchoring) is documented in [Lou et al. 2024]; the gates above bound the failure case but do not eliminate it. The size of the calibration lift on actual production turns is reported in the next section.
-
-## Empirical lift
+These results are for claude-sonnet-4-6 with per-prompt injection. They have not been repeated on newer models, which may start from better estimates.
 
 A/B against the Claude API on real-session historical prompts, claude-sonnet-4-6, control (stock) vs hindcast-v0.6 inject. Three independent n=30 samples (different seeds):
 
@@ -66,7 +62,7 @@ A/B against the Claude API on real-session historical prompts, claude-sonnet-4-6
 |    7 |       10.6×  |          2.7×  | 4.0× | 1.4–8.2   |
 | 2026 |       17.3×  |          1.7×  | 9.9× | 6.9–28.0  |
 
-**Stock Claude over-estimates by 10–17× median; with hindcast, median error drops to 1.7–2.7×. Lift = 4–10× across seeds (median ≈6.5×). All three CIs are above 1.0 — treatment reduces error with statistical confidence on every sample.**
+**Stock Sonnet 4.6 over-estimates by 10–17× median; with hindcast, median error drops to 1.7–2.7×. Lift = 4–10× across seeds (median ≈6.5×). All three CIs are above 1.0 — treatment reduces error with statistical confidence on every sample.**
 
 Stock's worst outliers run wild — a 9-second task can get an "18000-second" answer because training-data priors are calibrated to human engineers, not agents. Hindcast clamps the central tendency to ~2× of truth with mild over-estimate bias (1.3–1.6×) — much better than stock, deliberately under-confident relative to maintainer intuition (anchoring caution).
 
@@ -130,7 +126,7 @@ Exit code 0 on PASS, 1 on FAIL, 2 on UNDETERMINED (not enough data). Lift thresh
 
 ### Measuring it — live
 
-`hindcast show --accuracy` reads the per-project reconciliation log (predicted vs actual on every completed turn since hindcast started recording) and reports MALR by prediction source plus band hit rate.
+`hindcast show --accuracy` reads the per-project reconciliation log (predicted vs actual on every completed turn with per-prompt injection installed) and reports MALR by prediction source plus band hit rate.
 
 ```
 $ hindcast show --accuracy
@@ -175,7 +171,7 @@ See [`SECURITY.md`](SECURITY.md) for the full threat model.
 ## Commands
 
 ```
-hindcast install                Wire hooks + MCP + seed + backfill. Run once.
+hindcast install [--inject]     Wire hooks + seed + backfill. Run once.
 hindcast uninstall              Reverse install. Drops data unless --keep-data.
 hindcast predict [PROMPT]       One-shot kNN prediction for a prompt (CLI / stdin).
 hindcast show [--project P]     Recorded records and bucket stats.
@@ -203,7 +199,7 @@ hindcast is zero-config on the value path. These env vars exist for edge cases:
 |---|---|---|
 | `HINDCAST_SKIP` | unset | skip both recording and injection for this session entirely (UserPromptSubmit short-circuits before either) |
 | `HINDCAST_CONTROL_PCT` | 10 | percentage of sessions in A/B control arm (only relevant under legacy inject) |
-| `HINDCAST_INJECT` | unset (on) | set to `0` to suppress hook output to Claude (predictor still records turns) |
+| `HINDCAST_INJECT` | unset (on) | with the `--inject` hook installed, set to `0` to suppress its output (turns are still recorded) |
 | `HINDCAST_LEGACY_INJECT` | unset | re-enable the v0.1 ungated full-bucket-table injection (mostly for A/B research) |
 | `HINDCAST_FRESHNESS_HALFLIFE_DAYS` | `60` | half-life (days) for kNN recency weighting; `0` or negative disables and treats every record as freshness-neutral |
 

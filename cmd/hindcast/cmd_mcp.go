@@ -162,8 +162,8 @@ func handleMCP(enc *json.Encoder, req mcpRequest) {
 // guidance so the same instructions travel with the tool to whatever
 // MCP client uses it (not just Claude Code).
 const mcpInstructions = `hindcast records wall-clock and active-time
-priors from your past sessions and injects a calibrated band into
-your context at UserPromptSubmit time. Output looks like:
+priors from your past sessions. Ask for an estimate with hindcast_prior.
+If the user installed with --inject, a band also arrives with each prompt:
 
   Hindcast prediction for this turn (calibrated from your past sessions on similar prompts):
     wall ~3m (P25–P75: 1m–8m) · active ~45s
@@ -172,13 +172,13 @@ your context at UserPromptSubmit time. Output looks like:
 WHEN TO USE:
 
 When the user asks about a duration ("how long will X take", a plan-step
-ETA, scope sizing), use the injected band as your baseline. Cite as
+ETA, scope sizing), call hindcast_prior and use its band as your baseline. Cite as
 "~Xm wall (P25–P75: a–b, source n=N)". The exact form Claude Code wants
 is a literal substring; downstream tooling parses it.
 
 WHEN NOT TO CITE:
 
-The injected prediction is for the current chat reply and the band is
+An injected prediction is for the current chat reply and the band is
 small (under ~3m). There's no cone of uncertainty on a one-minute reply;
 citing it is self-narration noise. The injection is a tool, not a thing
 to perform back at the user.
@@ -196,7 +196,7 @@ TOOLS:
 
   hindcast_prior(prompt, [project], [session_id])
     Per-prompt lookup. Use inside plans when you want per-step
-    calibrated durations beyond the single injected prior.
+    calibrated durations.
 
   hindcast_estimate(session_id, wall_seconds, active_seconds)
     Record your own committed estimate at the start of any wall-clock

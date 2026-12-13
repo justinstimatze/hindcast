@@ -15,6 +15,12 @@ go build -o "$HOME/hindcast" ./cmd/hindcast
 
 echo "→ install (no backfill)"
 "$HOME/hindcast" install --no-backfill
+if grep -q "hindcast pending" "$HOME/.claude/settings.json"; then
+  echo "FAIL: per-prompt hook added without --inject"; exit 1
+fi
+
+echo "→ install --inject (no backfill)"
+"$HOME/hindcast" install --no-backfill --inject
 
 echo "→ verify settings.json has all 4 registrations"
 SETTINGS="$HOME/.claude/settings.json"

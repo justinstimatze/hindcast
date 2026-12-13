@@ -831,11 +831,37 @@ func spawnAutoTuneWorker() {
 	_ = cmd.Start()
 }
 
+// claimTune makes this worker the only one tuning. ok is false when
+// another worker holds the lock, or when one finished after this worker
+// was spawned and health.json is fresh again. Without a health path it
+// tunes unlocked, as before.
+func claimTune() (release func(), ok bool) {
+	path, err := health.HealthPath()
+	if err != nil {
+		return func() {}, true
+	}
+	release, ok = tryTuneLock(path)
+	if !ok {
+		hook.Logf("autotune", "another worker is tuning; exiting")
+		return nil, false
+	}
+	if !shouldRetune() {
+		release()
+		return nil, false
+	}
+	return release, true
+}
+
 // cmdAutoTuneWorker runs the periodic predictor refresh: tune sim
 // threshold, train regressors, persist health.json. Invoked by the
 // `_autotune-worker` subcommand spawned from doRecord / doRecordFallback.
 // Stand-alone process — not constrained by the Stop hook timeout.
 func cmdAutoTuneWorker() {
+	release, ok := claimTune()
+	if !ok {
+		return
+	}
+	defer release()
 	byProject, err := loadRecordsByProject()
 	if err != nil {
 		hook.Logf("autotune", "load records: %s", err)
