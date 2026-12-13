@@ -33,7 +33,7 @@ func TestMergeRemovesLegacyStatusline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := mergeClaudeSettings("/usr/local/bin/hindcast"); err != nil {
+	if err := mergeClaudeSettings("/usr/local/bin/hindcast", false); err != nil {
 		t.Fatalf("merge: %v", err)
 	}
 
@@ -73,7 +73,7 @@ func TestMergePreservesUserStatusline(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := mergeClaudeSettings("/usr/local/bin/hindcast"); err != nil {
+	if err := mergeClaudeSettings("/usr/local/bin/hindcast", false); err != nil {
 		t.Fatalf("merge: %v", err)
 	}
 
@@ -140,6 +140,44 @@ func TestIsLegacyHindcastStatusline(t *testing.T) {
 	for _, tc := range cases {
 		if got := isLegacyHindcastStatusline(tc.cmd); got != tc.want {
 			t.Errorf("isLegacyHindcastStatusline(%q) = %v, want %v", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+// TestMergePerPromptHookIsOptIn covers the default install, --inject, and a
+// plain re-install over an existing --inject, which must keep the hook.
+func TestMergePerPromptHookIsOptIn(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	const exe = "/usr/local/bin/hindcast"
+
+	for _, step := range []struct {
+		name   string
+		inject bool
+		want   int
+	}{
+		{"default install", false, 0},
+		{"install --inject", true, 1},
+		{"plain re-install", false, 1},
+	} {
+		if err := mergeClaudeSettings(exe, step.inject); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		data, err := os.ReadFile(filepath.Join(home, ".claude", "settings.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out struct {
+			Hooks map[string][]any `json:"hooks"`
+		}
+		if err := json.Unmarshal(data, &out); err != nil {
+			t.Fatal(err)
+		}
+		if got := len(out.Hooks["UserPromptSubmit"]); got != step.want {
+			t.Errorf("%s: %d UserPromptSubmit hooks, want %d", step.name, got, step.want)
+		}
+		if got := len(out.Hooks["Stop"]); got != 1 {
+			t.Errorf("%s: %d Stop hooks, want 1", step.name, got)
 		}
 	}
 }

@@ -141,6 +141,7 @@ func usage(w io.Writer) {
 Usage:
   hindcast install               Wire hooks + MCP into ~/.claude/settings.json,
                                  initialize per-install salt, backfill from transcripts.
+                                 --inject also adds an estimate to every prompt.
   hindcast uninstall             Remove hook/MCP entries and all stored data.
   hindcast show [--project P]    Dump what hindcast has recorded.
   hindcast status                Hook health check (tail of hook.log).

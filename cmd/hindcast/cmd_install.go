@@ -22,6 +22,7 @@ import (
 func cmdInstall(args []string) {
 	fl := flag.NewFlagSet("install", flag.ExitOnError)
 	skipBackfill := fl.Bool("no-backfill", false, "skip parsing ~/.claude/projects/*/")
+	inject := fl.Bool("inject", false, "also add the UserPromptSubmit hook, which puts an estimate in front of Claude on every prompt")
 	_ = fl.Parse(args)
 
 	if runtime.GOOS == "windows" {
@@ -43,7 +44,7 @@ func cmdInstall(args []string) {
 
 	fmt.Fprintf(os.Stderr, "hindcast install (binary: %s)\n", exe)
 
-	if err := mergeClaudeSettings(exe); err != nil {
+	if err := mergeClaudeSettings(exe, *inject); err != nil {
 		fmt.Fprintf(os.Stderr, "  settings.json: %s\n", err)
 		os.Exit(1)
 	}
@@ -65,7 +66,9 @@ func cmdInstall(args []string) {
 		cmdBackfill(nil)
 	}
 
-	fmt.Fprintln(os.Stderr, "\nhindcast installed. Priors appear at your next Claude Code session.")
+	fmt.Fprintln(os.Stderr, "\nhindcast installed. Turns are recorded from your next Claude Code session.")
+	fmt.Fprintln(os.Stderr, "Estimate: `hindcast predict \"<task>\"`")
+	fmt.Fprintln(os.Stderr, "For Claude to ask: `claude mcp add --scope user hindcast -- "+exe+" mcp`")
 	fmt.Fprintln(os.Stderr, "Inspect: `hindcast show`    Health check: `hindcast status`")
 }
 
@@ -96,7 +99,11 @@ func cmdUninstall(args []string) {
 	fmt.Fprintln(os.Stderr, "\nhindcast uninstalled.")
 }
 
-func mergeClaudeSettings(exe string) error {
+// mergeClaudeSettings adds the recording hooks, and the per-prompt hook only
+// when inject is set. Recording doesn't need it: without a pending file, the
+// Stop hook reads the turn from the transcript. A per-prompt hook that is
+// already there is left alone.
+func mergeClaudeSettings(exe string, inject bool) error {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return err
@@ -140,7 +147,9 @@ func mergeClaudeSettings(exe string) error {
 	if hooks == nil {
 		hooks = map[string]any{}
 	}
-	addHook(hooks, "UserPromptSubmit", exe+" pending")
+	if inject {
+		addHook(hooks, "UserPromptSubmit", exe+" pending")
+	}
 	addHook(hooks, "Stop", exe+" record")
 	addHook(hooks, "SessionStart", exe+" inject")
 	settings["hooks"] = hooks

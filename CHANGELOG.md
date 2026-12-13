@@ -2,7 +2,16 @@
 
 ## Unreleased
 
-(none)
+### Changed
+
+- `hindcast install` no longer adds the per-prompt hook. Use `--inject` to add
+  it. Turns are recorded without it. `hindcast show --accuracy` still needs it,
+  because it compares the per-prompt estimate with the actual time. Existing
+  installs keep their hook.
+
+### Fixed
+
+- Only one autotune worker runs at a time, instead of one per open session.
 
 ## [0.7.1] — 2026-06-06 — token band "oven timer"
 
