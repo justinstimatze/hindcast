@@ -1,6 +1,7 @@
 package health
 
 import (
+	"encoding/json"
 	"math"
 	"testing"
 	"time"
@@ -55,4 +56,48 @@ func TestComputeFlatDataKeepsRegressorDormant(t *testing.T) {
 	if h.NHeldOut == 0 {
 		t.Error("expected NHeldOut > 0 with 120 records across 3 projects")
 	}
+}
+
+// TestSaveLoadRoundTrip: a +Inf threshold ("never inject") must survive
+// Save and Load; encoding/json alone fails with "unsupported value: +Inf".
+// A finite threshold, and the cold-start Health's explicit 0, must come
+// back unchanged, and an absent field must read as +Inf.
+func TestSaveLoadRoundTrip(t *testing.T) {
+	cases := []struct {
+		name string
+		in   float64
+	}{
+		{"inf", math.Inf(1)},
+		{"finite", 0.35},
+		{"zero", 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			in := &Health{TunedSimThreshold: tc.in, Verdict: "v", NPredictions: 7}
+			if err := in.Save(); err != nil {
+				t.Fatalf("Save: %v", err)
+			}
+			got, err := Load()
+			if err != nil {
+				t.Fatalf("Load: %v", err)
+			}
+			if got.TunedSimThreshold != tc.in {
+				t.Errorf("threshold = %v, want %v", got.TunedSimThreshold, tc.in)
+			}
+			if got.Verdict != "v" || got.NPredictions != 7 {
+				t.Errorf("other fields lost: %+v", got)
+			}
+		})
+	}
+
+	t.Run("absent", func(t *testing.T) {
+		var h Health
+		if err := json.Unmarshal([]byte(`{"verdict":"x"}`), &h); err != nil {
+			t.Fatal(err)
+		}
+		if !math.IsInf(h.TunedSimThreshold, 1) {
+			t.Errorf("absent threshold = %v, want +Inf", h.TunedSimThreshold)
+		}
+	})
 }

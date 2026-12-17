@@ -71,6 +71,42 @@ type Health struct {
 	RegressorLiftVsLadder float64 `json:"regressor_lift_vs_ladder"` // ladder_malr / winner_malr; >1 = winner better
 }
 
+// healthAlias drops Health's methods so the (un)marshalers below can reuse
+// the default struct encoding without recursing.
+type healthAlias Health
+
+// healthWire overrides tuned_sim_threshold with a pointer, so +Inf (which
+// encoding/json refuses) travels as null.
+type healthWire struct {
+	healthAlias
+	TunedSimThreshold *float64 `json:"tuned_sim_threshold"`
+}
+
+// MarshalJSON writes a +Inf TunedSimThreshold ("never inject") as null.
+func (h Health) MarshalJSON() ([]byte, error) {
+	w := healthWire{healthAlias: healthAlias(h)}
+	if !math.IsInf(h.TunedSimThreshold, 1) {
+		t := h.TunedSimThreshold
+		w.TunedSimThreshold = &t
+	}
+	return json.Marshal(w)
+}
+
+// UnmarshalJSON reads a null or absent tuned_sim_threshold as +Inf.
+func (h *Health) UnmarshalJSON(data []byte) error {
+	w := healthWire{healthAlias: healthAlias(*h)}
+	if err := json.Unmarshal(data, &w); err != nil {
+		return err
+	}
+	*h = Health(w.healthAlias)
+	if w.TunedSimThreshold == nil {
+		h.TunedSimThreshold = math.Inf(1)
+	} else {
+		h.TunedSimThreshold = *w.TunedSimThreshold
+	}
+	return nil
+}
+
 type SimBucketStat struct {
 	LoSim    float64 `json:"lo_sim"`
 	HiSim    float64 `json:"hi_sim"`
