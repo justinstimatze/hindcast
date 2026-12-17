@@ -872,7 +872,9 @@ func cmdAutoTuneWorker() {
 		// modtime regardless or shouldRetune() keeps spawning a new
 		// subprocess on every Stop. Save an empty-but-valid Health so
 		// the staleness check has something to compare against.
-		_ = (&health.Health{Verdict: "no records yet"}).Save()
+		if err := (&health.Health{Verdict: "no records yet"}).Save(); err != nil {
+			hook.Logf("autotune", "save health.json: %s", err)
+		}
 		return
 	}
 	sk, _ := store.LoadSketch()
@@ -886,7 +888,9 @@ func cmdAutoTuneWorker() {
 	if lm, err := regressor.TrainLinearFromRecords(byProject, 20, 1.0); err == nil {
 		_ = lm.Save()
 	}
-	_ = h.Save()
+	if err := h.Save(); err != nil {
+		hook.Logf("autotune", "save health.json: %s", err)
+	}
 
 	// GC the judge cache on the same cadence: entries are single-use per
 	// turn and orphan on model/rubric changes, so age them out (30d) to
