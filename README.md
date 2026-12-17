@@ -27,15 +27,9 @@ go install github.com/justinstimatze/hindcast/cmd/hindcast@latest
 hindcast install
 ```
 
-`install` adds the recording hooks to `~/.claude/settings.json` (with a timestamped backup), creates a per-install salt, and fills the log from your `~/.claude/projects/*/` history. Restart Claude Code to start recording.
+`install` adds the recording hooks to `~/.claude/settings.json` (with a timestamped backup), registers the MCP server at user scope via `claude mcp add` so Claude can ask for an estimate itself (or prints the command if `claude` isn't on `PATH`), creates a per-install salt, and fills the log from your `~/.claude/projects/*/` history. Restart Claude Code to start recording.
 
-To let Claude ask for an estimate itself, register the MCP server:
-
-```sh
-claude mcp add --scope user hindcast -- hindcast mcp
-```
-
-To remove hindcast: `hindcast uninstall`, and `claude mcp remove --scope user hindcast` if you registered the server.
+To remove hindcast: `hindcast uninstall`.
 
 ## Per-prompt injection (optional)
 
