@@ -636,7 +636,7 @@ func truncate(s string, max int) string {
 // Sonnet, Opus and Fable from the 5.5 generation on. They get tool_choice
 // auto, low effort and a system line asking for the call instead.
 func noForcedTool(model string) bool {
-	for _, p := range []string{"claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5"} {
+	for _, p := range []string{"claude-sonnet-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-fable-5"} {
 		if strings.HasPrefix(model, p) {
 			return true
 		}
