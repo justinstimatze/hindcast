@@ -642,25 +642,103 @@ func rotatedPaths(base string) []string {
 }
 
 func readAllRecords(path string) ([]Record, error) {
+	records, _, err := readSegment(path)
+	return records, err
+}
+
+func readSegment(path string) (records []Record, unreadable [][]byte, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil, nil
+			return nil, nil, nil
 		}
-		return nil, err
+		return nil, nil, err
 	}
 	defer f.Close()
 	sc := bufio.NewScanner(f)
 	sc.Buffer(make([]byte, 64*1024), MaxRecordSize*2)
-	var out []Record
 	for sc.Scan() {
 		var r Record
 		if err := json.Unmarshal(sc.Bytes(), &r); err != nil {
+			unreadable = append(unreadable, append([]byte(nil), sc.Bytes()...))
 			continue
 		}
-		out = append(out, r)
+		records = append(records, r)
 	}
-	return out, sc.Err()
+	return records, unreadable, sc.Err()
+}
+
+// ReadLog returns every record of a project log and its rotated segments,
+// and the lines that are not valid records. A line that appears twice, as
+// after an interrupted WriteLog, is returned once.
+func ReadLog(path string) (records []Record, unreadable [][]byte, err error) {
+	seen := map[string]bool{}
+	for _, p := range append([]string{path}, rotatedPaths(path)...) {
+		rs, bad, err := readSegment(p)
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, r := range rs {
+			line, err := json.Marshal(r)
+			if err != nil {
+				return nil, nil, err
+			}
+			if !seen[string(line)] {
+				seen[string(line)] = true
+				records = append(records, r)
+			}
+		}
+		for _, line := range bad {
+			if !seen[string(line)] {
+				seen[string(line)] = true
+				unreadable = append(unreadable, line)
+			}
+		}
+	}
+	return records, unreadable, nil
+}
+
+// WriteLog writes a whole log to a new file and syncs it. It does not
+// rotate, so that one rename can put the log in place; the next
+// AppendRecord rotates it if it is over the limit. Unreadable lines are
+// kept as they were.
+func WriteLog(path string, records []Record, unreadable [][]byte) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	w := bufio.NewWriter(f)
+	for _, line := range unreadable {
+		_, _ = w.Write(append(line, '\n')) // Flush reports the error
+	}
+	for _, r := range records {
+		if r.SchemaVersion == 0 {
+			r.SchemaVersion = SchemaVersion
+		}
+		data, err := marshalCapped(r)
+		if err != nil {
+			return err
+		}
+		_, _ = w.Write(append(data, '\n'))
+	}
+	if err := w.Flush(); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	return f.Close()
+}
+
+// RemoveSegments deletes the rotated segments of a log.
+func RemoveSegments(path string) error {
+	for _, p := range rotatedPaths(path) {
+		if err := os.Remove(p); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // --- Global sketch ---

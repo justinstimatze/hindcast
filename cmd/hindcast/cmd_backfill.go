@@ -10,6 +10,7 @@ import (
 	iofs "io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -65,9 +66,11 @@ func runBackfill(rebuild, verbose bool) error {
 	}
 
 	var (
-		parsed    []store.Record
+		parsed    []parsedTurn
 		doneFiles []string
 		skipped   int
+		read      int
+		running   = map[int64]bool{}    // prompt times of turns left to the Stop hook
 		names     = map[string]string{} // project hash → name, for the summary
 	)
 	for _, path := range transcripts {
@@ -95,16 +98,27 @@ func runBackfill(rebuild, verbose bool) error {
 		project := store.ResolveProject(cwd)
 		hash := store.ProjectHash(project)
 		names[hash] = project
-		for _, t := range turns {
-			parsed = append(parsed, recordFromTurn(t, sessionID, hash, salt))
+		// The last turn may still be running. The Stop hook records it when
+		// it ends, so storing it now would store it twice.
+		open := false
+		for i, t := range turns {
+			r := recordFromTurn(t, sessionID, hash, salt)
+			if i == len(turns)-1 && time.Since(t.PromptTS) < stopHookWindow {
+				open = true
+				running[r.PromptTS.UnixMilli()] = true
+			}
+			parsed = append(parsed, parsedTurn{r, t.PromptUUID})
 		}
-		doneFiles = append(doneFiles, doneFile)
+		if !open {
+			doneFiles = append(doneFiles, doneFile)
+		}
+		read++
 		if verbose {
 			fmt.Fprintf(os.Stderr, "  %-50s  %3d turns -> %s\n", filepath.Base(path), len(turns), project)
 		}
 	}
 
-	res, err := mergeIntoStore(parsed, rebuild)
+	res, err := mergeIntoStore(parsed, running, rebuild)
 	if err != nil {
 		return err
 	}
@@ -113,7 +127,7 @@ func runBackfill(rebuild, verbose bool) error {
 	}
 
 	fmt.Fprintf(os.Stderr, "\nbackfilled %d new turns from %d transcripts (%d already recorded, %d records total; skipped %d already-done) in %s\n",
-		len(res.added), len(doneFiles), res.matched, len(res.records), skipped,
+		len(res.added), read, res.matched, len(res.records), skipped,
 		time.Since(start).Round(time.Millisecond))
 	printTopProjects(res.added, names)
 	return nil
@@ -164,23 +178,39 @@ func usable(r store.Record) bool {
 // existed need the estimate: their TS is when the Stop hook ran.
 const startTolerance = 2 * time.Minute
 
+// parsedTurn is a turn read from a transcript. The id tells a copy of a
+// turn from another session's turn that started in the same millisecond, as
+// happens when a script starts several sessions with one prompt.
+type parsedTurn struct {
+	store.Record
+	uuid string
+}
+
 type mergeResult struct {
 	records []store.Record // everything to store, oldest first
 	added   []store.Record // the part that was not recorded before
 	matched int            // transcript turns that were already recorded
 }
 
+// fromHook reports whether the live hook wrote a record. Only the hook knows
+// the arm, permission mode and estimate; a transcript has none of them.
+func fromHook(r store.Record) bool {
+	return r.Arm != "" || r.PermissionMode != "" || r.ClaudeEstimateWall > 0 || r.ClaudeEstimateActive > 0
+}
+
 // mergeRecords combines recorded turns with turns parsed from transcripts.
 // Each turn appears once, even when several transcript files hold it
-// (Remote Control keeps a second copy). With refresh set, a recorded turn
-// takes the parsed values but keeps what only the live hook knows; a
-// recorded turn with no transcript is always kept.
-func mergeRecords(existing, parsed []store.Record, refresh bool) mergeResult {
+// (Remote Control keeps a second copy, a fork copies earlier turns). With
+// refresh set, a recorded turn takes the parsed values but keeps what only
+// the live hook knows. A recorded turn is kept as it is when its transcript
+// is gone or no longer holds a usable copy. A turn in running is not added.
+func mergeRecords(existing []store.Record, parsed []parsedTurn, running map[int64]bool, refresh bool) mergeResult {
 	type turnKey struct {
 		start int64
 		chars int
+		uuid  string // empty for stored records, which don't have it
 	}
-	key := func(r store.Record) turnKey { return turnKey{r.PromptTS.UnixMilli(), r.PromptChars} }
+	key := func(r store.Record) turnKey { return turnKey{r.PromptTS.UnixMilli(), r.PromptChars, ""} }
 
 	byKey := map[turnKey][]int{}
 	bySession := map[string][]int{}
@@ -192,61 +222,115 @@ func mergeRecords(existing, parsed []store.Record, refresh bool) mergeResult {
 		}
 	}
 
+	// Copies of one turn can differ: a fork taken mid-turn stops short.
+	// The longest usable copy is the complete one.
+	var order []turnKey
+	copies := map[turnKey][]store.Record{}
+	sessions := map[turnKey]map[string]bool{} // by stored key: sessions with a transcript
+	for _, p := range parsed {
+		k := key(p.Record)
+		if sessions[k] == nil {
+			sessions[k] = map[string]bool{}
+		}
+		sessions[k][p.SessionID] = true
+		k.uuid = p.uuid
+		if len(copies[k]) == 0 {
+			order = append(order, k)
+		}
+		copies[k] = append(copies[k], p.Record)
+	}
+
 	var res mergeResult
 	gone := make([]bool, len(existing)) // replaced by a refreshed copy
 	used := make([]bool, len(existing))
-	seen := map[turnKey]bool{}
-	for _, p := range parsed {
-		if seen[key(p)] {
+	for _, k := range order {
+		p := longest(copies[k], "")
+		refreshing := refresh && usable(p)
+
+		// The record is from a session that has a copy, or else from one
+		// whose own transcript is gone.
+		stored := turnKey{k.start, k.chars, ""}
+		var own, orphan []int
+		for _, i := range byKey[stored] {
+			session := existing[i].SessionID
+			if slices.ContainsFunc(copies[k], func(c store.Record) bool { return c.SessionID == session }) {
+				own = append(own, i)
+			} else if !sessions[stored][session] {
+				orphan = append(orphan, i)
+			}
+		}
+		if len(own) == 0 {
+			own = orphan
+		}
+		if len(own) > 0 {
+			res.matched++
+			if !refreshing {
+				continue
+			}
+			// Two sessions that recorded the same start are two turns.
+			live := map[string]int{}
+			for _, i := range own {
+				gone[i] = true
+				best, ok := live[existing[i].SessionID]
+				if !ok || fromHook(existing[i]) && !fromHook(existing[best]) {
+					live[existing[i].SessionID] = i
+				}
+			}
+			for session, i := range live {
+				src := longest(copies[k], session)
+				if !usable(src) {
+					src = p
+				}
+				res.records = append(res.records, refreshed(existing[i], src))
+			}
 			continue
 		}
-		seen[key(p)] = true
 
-		matches := byKey[key(p)]
-		if len(matches) == 0 {
-			best, bestGap := -1, startTolerance+1
-			for _, i := range bySession[p.SessionID] {
+		best := -1
+		var bestGap time.Duration
+		searched := map[string]bool{}
+		for _, c := range copies[k] {
+			if searched[c.SessionID] {
+				continue
+			}
+			searched[c.SessionID] = true
+			for _, i := range bySession[c.SessionID] {
 				e := existing[i]
-				if e.PromptChars != p.PromptChars {
+				if e.PromptChars != k.chars {
 					continue
 				}
-				gap := e.TS.Add(-time.Duration(e.WallSeconds) * time.Second).Sub(p.PromptTS).Abs()
+				gap := e.TS.Add(-time.Duration(e.WallSeconds) * time.Second).Sub(time.UnixMilli(k.start)).Abs()
 				if gap > startTolerance {
 					continue
 				}
 				// The transcript holds every turn of this session, so a
 				// refresh replaces all copies an older backfill left.
-				gone[i] = gone[i] || refresh
-				if !used[i] && gap < bestGap {
+				gone[i] = gone[i] || refreshing
+				if used[i] {
+					continue
+				}
+				// Prefer the hook's copy: it may carry an estimate.
+				better := best < 0 || gap < bestGap
+				if best >= 0 && fromHook(e) != fromHook(existing[best]) {
+					better = fromHook(e)
+				}
+				if better {
 					best, bestGap = i, gap
 				}
 			}
-			if best >= 0 {
-				used[best] = true
-				matches = []int{best}
-			}
 		}
-		if len(matches) == 0 {
-			if usable(p) {
+		if best >= 0 {
+			used[best] = true
+		}
+		if best < 0 {
+			if usable(p) && !running[k.start] {
 				res.added = append(res.added, p)
 			}
 			continue
 		}
 		res.matched++
-		if !refresh {
-			continue
-		}
-		for _, i := range matches {
-			gone[i] = true
-		}
-		if usable(p) {
-			live := existing[matches[0]]
-			p.ProjectHash = live.ProjectHash
-			p.PermissionMode = live.PermissionMode
-			p.Arm = live.Arm
-			p.ClaudeEstimateWall = live.ClaudeEstimateWall
-			p.ClaudeEstimateActive = live.ClaudeEstimateActive
-			res.records = append(res.records, p)
+		if refreshing {
+			res.records = append(res.records, refreshed(existing[best], p))
 		}
 	}
 	for i, r := range existing {
@@ -259,10 +343,55 @@ func mergeRecords(existing, parsed []store.Record, refresh bool) mergeResult {
 	return res
 }
 
+// longest returns the usable copy of a turn with the longest wall time,
+// looking only at one session's copies when session is set.
+func longest(copies []store.Record, session string) store.Record {
+	var best store.Record
+	for _, c := range copies {
+		if session != "" && c.SessionID != session {
+			continue
+		}
+		if usable(c) && c.WallSeconds > best.WallSeconds {
+			best = c
+		}
+	}
+	return best
+}
+
+// refreshed returns the parsed turn with what the transcript can't supply
+// taken from the record of it.
+func refreshed(live, p store.Record) store.Record {
+	p.SessionID = live.SessionID
+	p.ProjectHash = live.ProjectHash
+	p.PermissionMode = live.PermissionMode
+	p.Arm = live.Arm
+	p.ClaudeEstimateWall = live.ClaudeEstimateWall
+	p.ClaudeEstimateActive = live.ClaudeEstimateActive
+	// The hook hashes the conversation around the prompt too. Its tokens
+	// include the prompt's own unless the salt has changed.
+	if containsAll(live.PromptTokens, p.PromptTokens) {
+		p.PromptTokens = live.PromptTokens
+	}
+	return p
+}
+
+func containsAll(have, want []uint64) bool {
+	set := make(map[uint64]bool, len(have))
+	for _, h := range have {
+		set[h] = true
+	}
+	for _, w := range want {
+		if !set[w] {
+			return false
+		}
+	}
+	return true
+}
+
 // mergeIntoStore merges parsed turns into the stored records and rewrites
 // the logs, indexes and sketch from the result. The new files are written
 // to a staging directory first, so a failure leaves the old ones in place.
-func mergeIntoStore(parsed []store.Record, refresh bool) (mergeResult, error) {
+func mergeIntoStore(parsed []parsedTurn, running map[int64]bool, refresh bool) (mergeResult, error) {
 	projects, err := store.ProjectsDir()
 	if err != nil {
 		return mergeResult{}, err
@@ -279,9 +408,15 @@ func mergeIntoStore(parsed []store.Record, refresh bool) (mergeResult, error) {
 		hashes[strings.TrimSuffix(filepath.Base(l), ".jsonl")] = true
 	}
 
+	order := make([]string, 0, len(hashes))
+	for h := range hashes {
+		order = append(order, h)
+	}
+	sort.Strings(order)
+
 	// Hold every project's lock from read to rename, so a Stop hook can't
 	// append to a log that is about to be replaced.
-	for h := range hashes {
+	for _, h := range order {
 		path, err := store.LockPath(h)
 		if err != nil {
 			return mergeResult{}, err
@@ -293,15 +428,30 @@ func mergeIntoStore(parsed []store.Record, refresh bool) (mergeResult, error) {
 		defer func() { _ = lock.Release() }()
 	}
 
+	// A killed run leaves its staging directory behind. With the locks held
+	// no other backfill is using one.
+	if old, err := filepath.Glob(filepath.Join(filepath.Dir(projects), ".backfill-*")); err == nil {
+		for _, dir := range old {
+			_ = os.RemoveAll(dir)
+		}
+	}
+
 	var existing []store.Record
-	for h := range hashes {
-		rs, err := store.ReadRecentRecords(filepath.Join(projects, h+".jsonl"), 1<<20)
+	unreadable := map[string][][]byte{}
+	for _, h := range order {
+		rs, bad, err := store.ReadLog(filepath.Join(projects, h+".jsonl"))
 		if err != nil {
 			return mergeResult{}, fmt.Errorf("read project %s: %w", h, err)
 		}
+		for i := range rs {
+			// The file a record is in decides its project, as for every
+			// other reader: a log may have been renamed by hand.
+			rs[i].ProjectHash = h
+		}
 		existing = append(existing, rs...)
+		unreadable[h] = bad
 	}
-	res := mergeRecords(existing, parsed, refresh)
+	res := mergeRecords(existing, parsed, running, refresh)
 
 	stage, err := os.MkdirTemp(filepath.Dir(projects), ".backfill-*")
 	if err != nil {
@@ -309,39 +459,36 @@ func mergeIntoStore(parsed []store.Record, refresh bool) (mergeResult, error) {
 	}
 	defer func() { _ = os.RemoveAll(stage) }()
 
-	indexes := map[string]*bm25.Index{}
+	byProject := map[string][]store.Record{}
 	for _, r := range res.records {
-		if err := store.AppendRecord(filepath.Join(stage, r.ProjectHash+".jsonl"), r); err != nil {
-			return mergeResult{}, fmt.Errorf("write project %s: %w", r.ProjectHash, err)
-		}
-		if indexes[r.ProjectHash] == nil {
-			indexes[r.ProjectHash] = bm25.New()
-		}
-		addToIndex(indexes[r.ProjectHash], r)
+		byProject[r.ProjectHash] = append(byProject[r.ProjectHash], r)
 	}
-	for h, idx := range indexes {
+	for _, h := range order {
+		if err := store.WriteLog(filepath.Join(stage, h+".jsonl"), byProject[h], unreadable[h]); err != nil {
+			return mergeResult{}, fmt.Errorf("write project %s: %w", h, err)
+		}
+		idx := bm25.New()
+		for _, r := range byProject[h] {
+			addToIndex(idx, r)
+		}
 		if err := idx.Save(filepath.Join(stage, h+".bm25.gob")); err != nil {
 			return mergeResult{}, fmt.Errorf("index project %s: %w", h, err)
 		}
 	}
 
-	for h := range hashes {
-		files := []string{h + ".jsonl", h + ".bm25.gob"}
-		for i := 1; i <= 5; i++ {
-			files = append(files, fmt.Sprintf("%s.jsonl.%d", h, i))
+	// The new log is one file that holds everything, so its rename is the
+	// only step that matters: stopping before it leaves the old records,
+	// stopping after it at worst leaves old segments, which repeat them.
+	for _, h := range order {
+		log := filepath.Join(projects, h+".jsonl")
+		if err := os.Rename(filepath.Join(stage, h+".jsonl"), log); err != nil {
+			return mergeResult{}, err
 		}
-		for _, name := range files {
-			dst := filepath.Join(projects, name)
-			err := os.Rename(filepath.Join(stage, name), dst)
-			if os.IsNotExist(err) {
-				err = os.Remove(dst)
-				if os.IsNotExist(err) {
-					err = nil
-				}
-			}
-			if err != nil {
-				return mergeResult{}, err
-			}
+		if err := store.RemoveSegments(log); err != nil {
+			return mergeResult{}, err
+		}
+		if err := os.Rename(filepath.Join(stage, h+".bm25.gob"), filepath.Join(projects, h+".bm25.gob")); err != nil {
+			return mergeResult{}, err
 		}
 	}
 

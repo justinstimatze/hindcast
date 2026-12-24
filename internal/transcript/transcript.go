@@ -28,6 +28,7 @@ import (
 // written by the hindcast_estimate MCP tool and read separately by
 // the Stop hook.
 type Turn struct {
+	PromptUUID    string // id of the prompt's entry; a copy of the turn keeps it
 	PromptTS      time.Time
 	StopTS        time.Time
 	PromptText    string // raw prompt — ephemeral, never persisted
@@ -76,6 +77,7 @@ const activeGapCap = 60 * time.Second
 const responseTextCap = 6000
 
 type rawEntry struct {
+	UUID        string          `json:"uuid"`
 	ParentUUID  *string         `json:"parentUuid"`
 	IsSidechain bool            `json:"isSidechain"`
 	Type        string          `json:"type"`
@@ -238,6 +240,7 @@ func Parse(r io.Reader, since time.Time) ([]Turn, error) {
 			}
 			finalize()
 			curr = &Turn{
+				PromptUUID: e.UUID,
 				PromptTS:   e.Timestamp,
 				PromptText: extractUserString(m.Content),
 				ToolCalls:  map[string]int{},

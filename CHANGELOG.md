@@ -19,9 +19,12 @@
   or when Remote Control had left a second copy of the transcript. Each turn is
   now stored once; `backfill --rebuild` removes duplicates whose transcript is
   still on disk. Records carry a new `prompt_ts` field to identify the turn.
+  A turn that may still be running is left to the Stop hook.
 - A project lock could be held twice when several turns ended together: a
   waiter could take a lock file that was just being written or removed for a
   stale one and delete it. The kernel now holds the lock (macOS and Linux).
+- A turn that ends while `backfill` replaces the logs is recorded after it,
+  instead of being dropped.
 - Only one autotune worker runs at a time, instead of one per open session.
 - **MCP server was never loaded.** `install` wrote `mcpServers.hindcast`
   into `~/.claude/settings.json`, which Claude Code does not read MCP
