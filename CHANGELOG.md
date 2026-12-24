@@ -11,6 +11,14 @@
 
 ### Fixed
 
+- `backfill --rebuild` deleted every record and then re-read only the
+  transcripts still on disk, so it lost each turn whose transcript Claude Code
+  had already cleaned up, along with the accuracy and outcome logs. It now
+  keeps those, and keeps the estimate and arm recorded for each turn.
+- `backfill` recorded a turn again when the Stop hook had already recorded it,
+  or when Remote Control had left a second copy of the transcript. Each turn is
+  now stored once; `backfill --rebuild` removes duplicates whose transcript is
+  still on disk. Records carry a new `prompt_ts` field to identify the turn.
 - Only one autotune worker runs at a time, instead of one per open session.
 - **MCP server was never loaded.** `install` wrote `mcpServers.hindcast`
   into `~/.claude/settings.json`, which Claude Code does not read MCP

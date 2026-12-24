@@ -204,6 +204,8 @@ func addToIndex(idx *bm25.Index, r store.Record) {
 		SizeBucket:    r.SizeBucket,
 		ToolCount:     toolCount,
 		FilesTouched:  r.FilesTouched,
+		Tokens:        r.TokenCost(),
+		TS:            r.TS,
 	})
 }
 

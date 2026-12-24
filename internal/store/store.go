@@ -33,6 +33,7 @@ import (
 type Record struct {
 	SchemaVersion       int            `json:"schema_version"`
 	TS                  time.Time      `json:"ts"`
+	PromptTS            time.Time      `json:"prompt_ts,omitzero"` // when the turn's prompt was sent; identifies the turn in its transcript
 	SessionID           string         `json:"session_id"`
 	ProjectHash         string         `json:"project_hash"`
 	Model               string         `json:"model"`

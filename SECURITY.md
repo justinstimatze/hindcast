@@ -94,7 +94,7 @@ If you work with NDA/client/sensitive repos, **leave `HINDCAST_JUDGE` unset** â€
 Records have `schema_version: 1`. v0.1 doesn't implement migration logic. If a future release changes record shape incompatibly:
 
 - Additive changes (new fields via `omitempty`) will be handled transparently â€” old records deserialize with zero values for new fields.
-- Breaking changes will require `hindcast backfill --rebuild` (which wipes and re-parses) or `hindcast uninstall && hindcast install` (clean slate). Breaking-change releases will document the exact command in the CHANGELOG.
+- Breaking changes will require `hindcast backfill --rebuild` (which re-parses every transcript still on disk and keeps the records of turns whose transcript is gone) or `hindcast uninstall && hindcast install` (clean slate). Breaking-change releases will document the exact command in the CHANGELOG.
 
 Users who `hindcast install` over an older install will inherit whatever data the previous install left. Data format compatibility is guaranteed within a major version only.
 

@@ -222,6 +222,7 @@ func doRecord(in recordInput) {
 
 	r := store.Record{
 		TS:                   time.Now().UTC(),
+		PromptTS:             turn.PromptTS.UTC(),
 		SessionID:            pend.SessionID,
 		ProjectHash:          pend.ProjectHash,
 		Model:                turn.Model,
@@ -697,6 +698,7 @@ func doRecordFallback(in recordInput) {
 
 	r := store.Record{
 		TS:                  time.Now().UTC(),
+		PromptTS:            turn.PromptTS.UTC(),
 		SessionID:           in.SessionID,
 		ProjectHash:         hash,
 		Model:               turn.Model,
