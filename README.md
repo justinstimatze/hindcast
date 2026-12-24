@@ -177,7 +177,7 @@ hindcast verify [--lift-min X]  Self-eval: LOO predict on your data, emit PASS/F
 hindcast tune                   Find your empirical sim cliff; persist to health.json.
 hindcast show --health          Display tuned predictor state + sim-bucket MALR.
 hindcast train [--warmup N]     Train per-user GBDT + linear regressor (offline tooling).
-hindcast backfill [--rebuild]   Re-parse ~/.claude/projects/*/. Safe to re-run.
+hindcast backfill [--rebuild]   Add turns from ~/.claude/projects/*/ that are not recorded yet. Safe to re-run.
 hindcast forget <project>       Delete one project's data.
 hindcast rotate-salt            Regenerate BM25 salt; clears indexes (records kept).
 hindcast calibrate              Legacy online A/B (evaluates deprecated anchoring path).
@@ -225,7 +225,7 @@ The regressor is the v0.4 universal-features design (prompt length, task type, r
 - **NFS home directories** break the O_APPEND atomicity guarantee per-project JSONL writes rely on.
 - **BM25 stopwords are English-only.** Non-English prompts get less filtering → slightly noisier index, slightly weaker kNN retrieval.
 - **BM25 over salt-hashed tokens loses synonym signal.** "fix" and "repair" hash differently. Privacy/retrieval tradeoff is real and bounded.
-- **Schema versioning is nominal** — `schema_version: 1` in records, no migration logic yet. Breaking changes in v0.3+ will require `hindcast backfill --rebuild`.
+- **Schema versioning is nominal** — `schema_version: 1` in records, no migration logic yet. Breaking changes in v0.3+ will require `hindcast backfill --rebuild`, which refreshes the turns Claude Code still has transcripts for and keeps the others as recorded.
 - **Cold start is thin.** Until you have ≥20 turns per project, the predictor leans on overall-project or global fallbacks, which are weak signals. Use hindcast for a week before judging it.
 
 ## Why "hindcast"

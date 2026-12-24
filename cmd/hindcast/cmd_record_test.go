@@ -36,6 +36,7 @@ func fixtureTranscript(sessionID, cwd, promptText string) string {
 func TestFallbackRecordContainsNoPromptText(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", t.TempDir())
 
 	// A transcript with a uniquely identifiable prompt.
 	const sentinel = "FALLBACK_TEST_SENTINEL_PROMPT_TEXT"
@@ -99,6 +100,7 @@ func TestFallbackRecordContainsNoPromptText(t *testing.T) {
 func TestFallbackMarkerAdvances(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
+	t.Setenv("TMPDIR", t.TempDir())
 
 	transcriptDir := filepath.Join(home, "transcripts", "p1")
 	if err := os.MkdirAll(transcriptDir, 0700); err != nil {

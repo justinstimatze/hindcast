@@ -26,7 +26,7 @@ hindcast runs entirely on your local machine and sends nothing over the network 
 | pending turns | `/tmp/hindcast/pending-<session>-<nanos>.json` | salt-hashed tokens, `cwd`, short-lived (deleted at Stop) |
 | MCP estimate handoff | `/tmp/hindcast/estimate-<session>.json` | wall/active integers from `hindcast_estimate` tool; consumed at next Stop |
 | session momentum | `/tmp/hindcast/session-<session>.json` | recent-turn duration integers, ≤5 entries; deleted at 24h TTL |
-| lock files | `/tmp/hindcast/lock-*` | PID:starttime of lock holder |
+| lock files | `/tmp/hindcast/lock-*` | PID of the last lock holder |
 
 All directories are 0700, all files 0600.
 
@@ -87,14 +87,13 @@ If you work with NDA/client/sensitive repos, **leave `HINDCAST_JUDGE` unset** �
 - **FNV-1a rather than HMAC-SHA256.** FNV is much faster; HMAC would survive salt leaks better. Upgrade deferred pending evidence the tradeoff matters.
 - **No confidentiality protection for `hook.log`.** Writes in plain text. 0600 perms only. Log rotates at 10 MB to `hook.log.1` (1-generation retention).
 - **BM25 stopwords are English-only.** Non-English prompts index more common tokens, degrading retrieval specificity. Not a security issue; adjacent limitation.
-- **macOS lock liveness is PID-only.** Linux uses `/proc/PID/stat` field 22 (process start-time in clock ticks since boot) to disambiguate a PID-recycled-since-lock-write case from a still-live holder. macOS exposes start-time via `KERN_PROC_PID` sysctl, but the current implementation doesn't read it — `processStartTime` returns 0 on darwin and `isStaleLock` falls back to `kill -0` (signal-0 reachability). PID recycling on a long-running macOS box could in theory let a fresh process steal a live lock; in practice this is bounded by macOS's 32-bit PID space (4B forks before any specific PID recycles) and the impact is one record drop, not a security failure.
 
 ### Schema migration
 
 Records have `schema_version: 1`. v0.1 doesn't implement migration logic. If a future release changes record shape incompatibly:
 
 - Additive changes (new fields via `omitempty`) will be handled transparently — old records deserialize with zero values for new fields.
-- Breaking changes will require `hindcast backfill --rebuild` (which wipes and re-parses) or `hindcast uninstall && hindcast install` (clean slate). Breaking-change releases will document the exact command in the CHANGELOG.
+- Breaking changes will require `hindcast backfill --rebuild` (which re-parses every transcript still on disk and keeps the records of turns whose transcript is gone) or `hindcast uninstall && hindcast install` (clean slate). Breaking-change releases will document the exact command in the CHANGELOG.
 
 Users who `hindcast install` over an older install will inherit whatever data the previous install left. Data format compatibility is guaranteed within a major version only.
 

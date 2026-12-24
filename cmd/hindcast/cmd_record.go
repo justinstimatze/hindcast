@@ -123,6 +123,14 @@ func recordWorker() {
 	}
 }
 
+// stopHookWindow is how old a turn's prompt may be for the Stop hook to
+// still record it.
+const stopHookWindow = 6 * time.Hour
+
+// recordLockWait lets a turn that ends while backfill is replacing the logs
+// wait instead of being dropped. It has to fit inside recordTimeout.
+const recordLockWait = 10 * time.Second
+
 func doRecord(in recordInput) {
 	if in.SessionID == "" {
 		return
@@ -137,7 +145,7 @@ func doRecord(in recordInput) {
 	// replaces the single-pending-per-session design where rapid-fire
 	// follow-up prompts overwrote the previous turn's pending before
 	// Stop could read it, silently dropping completed turns.
-	turns, err := transcript.ParseTail(in.TranscriptPath, 2*1024*1024, time.Now().Add(-6*time.Hour))
+	turns, err := transcript.ParseTail(in.TranscriptPath, 2*1024*1024, time.Now().Add(-stopHookWindow))
 	if err != nil {
 		hook.Logf("record", "parse transcript: %s", err)
 		return
@@ -222,6 +230,7 @@ func doRecord(in recordInput) {
 
 	r := store.Record{
 		TS:                   time.Now().UTC(),
+		PromptTS:             turn.PromptTS.UTC(),
 		SessionID:            pend.SessionID,
 		ProjectHash:          pend.ProjectHash,
 		Model:                turn.Model,
@@ -254,7 +263,7 @@ func doRecord(in recordInput) {
 		hook.Logf("record", "lock path: %s", err)
 		return
 	}
-	lock, err := store.AcquireLock(lockPath)
+	lock, err := acquireLockWait(lockPath, recordLockWait)
 	if err != nil {
 		hook.Logf("record", "acquire lock: %s", err)
 		return
@@ -294,7 +303,7 @@ func doRecord(in recordInput) {
 	// Release the project lock NOW — everything below writes to its own
 	// per-file/per-session state, not the record log / BM25 / sketch this
 	// lock guards. Critically, labelPriorTurn may make a 20s judge HTTP
-	// call (HINDCAST_JUDGE=1); holding the non-blocking project lock
+	// call (HINDCAST_JUDGE=1); holding the project lock
 	// across that would make a concurrent same-project Stop fail
 	// AcquireLock and silently drop its turn (the rapid-follow-up drop
 	// v0.6.2 fixed). The deferred Release stays as a safety net for the
@@ -593,7 +602,7 @@ func updateSketch(r store.Record) error {
 	if err != nil {
 		return err
 	}
-	lock, err := store.AcquireLock(lockPath)
+	lock, err := acquireLockWait(lockPath, recordLockWait)
 	if err != nil {
 		return err
 	}
@@ -658,7 +667,7 @@ func doRecordFallback(in recordInput) {
 	// turn (needs two completed turns visible). 6h ago is always at or
 	// before `since`, so a single wide parse + in-memory filter replaces
 	// what used to be two full transcript parses per fallback Stop.
-	labelSince := time.Now().Add(-6 * time.Hour)
+	labelSince := time.Now().Add(-stopHookWindow)
 	allTurns, err := transcript.ParseTail(in.TranscriptPath, 4*1024*1024, labelSince)
 	if err != nil {
 		hook.Logf("record", "fallback parse transcript: %s", err)
@@ -697,6 +706,7 @@ func doRecordFallback(in recordInput) {
 
 	r := store.Record{
 		TS:                  time.Now().UTC(),
+		PromptTS:            turn.PromptTS.UTC(),
 		SessionID:           in.SessionID,
 		ProjectHash:         hash,
 		Model:               turn.Model,
@@ -727,7 +737,7 @@ func doRecordFallback(in recordInput) {
 		hook.Logf("record", "fallback lock path: %s", err)
 		return
 	}
-	lock, err := store.AcquireLock(lockPath)
+	lock, err := acquireLockWait(lockPath, recordLockWait)
 	if err != nil {
 		hook.Logf("record", "fallback acquire lock: %s", err)
 		return
@@ -777,7 +787,7 @@ func doRecordFallback(in recordInput) {
 	}
 
 	// Release the project lock before the outcome label's (opt-in) judge
-	// HTTP call — same reason as the main path: holding the non-blocking
+	// HTTP call — same reason as the main path: holding the
 	// lock across a network round-trip would drop concurrent same-project
 	// Stops. Deferred Release stays as the error-path safety net.
 	_ = lock.Release()

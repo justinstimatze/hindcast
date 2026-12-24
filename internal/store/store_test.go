@@ -4,7 +4,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -84,6 +87,36 @@ func TestLockMalformedPID(t *testing.T) {
 		t.Fatalf("malformed-pid acquire failed: %v", err)
 	}
 	l.Release()
+}
+
+// Holders come and go while others wait, which is when a waiter could take
+// a lock file for stale.
+func TestLockExcludesUnderContention(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lock")
+	var holders, overlaps atomic.Int32
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for n := 0; n < 200; {
+				l, err := AcquireLock(path)
+				if err != nil {
+					runtime.Gosched()
+					continue
+				}
+				if holders.Add(1) > 1 {
+					overlaps.Add(1)
+				}
+				runtime.Gosched()
+				holders.Add(-1)
+				_ = l.Release()
+				n++
+			}
+		})
+	}
+	wg.Wait()
+	if n := overlaps.Load(); n > 0 {
+		t.Fatalf("the lock had two holders %d times", n)
+	}
 }
 
 func TestAppendAndReadRecords(t *testing.T) {

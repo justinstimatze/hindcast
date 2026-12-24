@@ -9,18 +9,22 @@
 #   - MCP handshake    → initialize + tools/list + both tools advertised
 #   - hindcast_estimate tool → estimate file written
 #
-# Runs against a throwaway HOME. No Claude API involvement. Portable
+# Runs against a throwaway HOME and TMPDIR. No Claude API involvement. Portable
 # across Linux + macOS: no python3, no GNU-only tools.
 set -euo pipefail
 
 HINDCAST_HOME=$(mktemp -d)
-trap 'rm -rf "$HINDCAST_HOME" /tmp/hindcast' EXIT
+trap 'rm -rf "$HINDCAST_HOME"' EXIT
 
+# hindcast keeps pending turns in $TMPDIR/hindcast. A private TMPDIR keeps the
+# test away from the folder that live sessions on this machine share.
 export HOME="$HINDCAST_HOME"
-mkdir -p "$HOME/.claude/projects"
+export TMPDIR="$HINDCAST_HOME/tmp"
+HINDCAST_TMP="$TMPDIR/hindcast"
+mkdir -p "$HOME/.claude/projects" "$TMPDIR"
 
 SESSION_ID="paces-session-12345678"
-PROJECT_DIR=$(mktemp -d)
+PROJECT_DIR=$(mktemp -d "$HINDCAST_HOME/project.XXXXXX")
 PROJECT_NAME=$(basename "$PROJECT_DIR")
 
 # Portable md5 short-hash: GNU `md5sum` vs BSD/macOS `md5 -q`.
@@ -61,8 +65,8 @@ PENDING_STDOUT=$(echo "$PENDING_INPUT" | "$HOME/hindcast" pending)
 # v0.6.2 pending files include the StartTS in their filename so multiple
 # in-flight turns in one session don't collide. Glob both forms — the
 # legacy single-file shape is still supported on the read side.
-PENDING_FILE=$(ls /tmp/hindcast/pending-${SESSION_ID}*.json 2>/dev/null | head -1)
-test -n "$PENDING_FILE" -a -f "$PENDING_FILE" || { echo "FAIL: pending file not created (glob: /tmp/hindcast/pending-${SESSION_ID}*.json)"; exit 1; }
+PENDING_FILE=$(ls "$HINDCAST_TMP/pending-$SESSION_ID"*.json 2>/dev/null | head -1) || true
+test -n "$PENDING_FILE" -a -f "$PENDING_FILE" || { echo "FAIL: pending file not created (glob: $HINDCAST_TMP/pending-$SESSION_ID*.json)"; exit 1; }
 
 # Verify pending file has hashed tokens, no plaintext prompt
 grep -q "prompt_tokens" "$PENDING_FILE" || { echo "FAIL: pending missing prompt_tokens"; exit 1; }
@@ -105,8 +109,8 @@ ASSISTANT_T3=$(ts_offset_ago 54)
 
 # Write the controlled pending into the legacy single-file path so the
 # Stop hook's ListPendingForSession glob picks it up unambiguously.
-LEGACY_PENDING="/tmp/hindcast/pending-${SESSION_ID}.json"
-rm -f /tmp/hindcast/pending-${SESSION_ID}*.json
+LEGACY_PENDING="$HINDCAST_TMP/pending-$SESSION_ID.json"
+rm -f "$HINDCAST_TMP/pending-$SESSION_ID"*.json
 cat > "$LEGACY_PENDING" <<EOF
 {"session_id":"$SESSION_ID","start_ts":"$PROMPT_TS","task_type":"feature","prompt_tokens":[1,2,3,4,5],"prompt_chars":40,"permission_mode":"auto-accept","project_hash":"$PROJECT_HASH","cwd":"$PROJECT_DIR","arm":"treatment"}
 EOF
@@ -130,7 +134,7 @@ EOF
 )
 echo "$MCP_INPUT" | "$HOME/hindcast" mcp > /dev/null
 
-ESTIMATE_FILE="/tmp/hindcast/estimate-$SESSION_ID.json"
+ESTIMATE_FILE="$HINDCAST_TMP/estimate-$SESSION_ID.json"
 test -f "$ESTIMATE_FILE" || { echo "FAIL: estimate file not created"; exit 1; }
 grep -q '"wall_seconds":180' "$ESTIMATE_FILE" || { echo "FAIL: wall_seconds not written"; exit 1; }
 grep -q '"active_seconds":60' "$ESTIMATE_FILE" || { echo "FAIL: active_seconds not written"; exit 1; }
